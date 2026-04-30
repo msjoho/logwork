@@ -1,0 +1,25 @@
+April 2026:
+
+  // [[N]h] / [[[N]m]]
+  01 Wed:
+    Project1:
+        ☐ [1h] Fix issue 1
+    Project2:
+        ☐ [0.5h] Review issue 2 @high
+    Ops:
+        ☐ Troubleshooting [1h20m]
+        ☐ Fix Monitoring Issue 1 [30m] @critical
+    ☐ team standup [15m]
+
+  // [N]h / [N]m
+  02 Thu:
+    Project1:
+    Ops:
+        ☐ 1.5h Fix Monitoring Issue 2
+        ☐ 30m review PR feedback @high
+    ☐ team standup 15m
+
+  03 Fri:
+
+  04 Sat:
+
