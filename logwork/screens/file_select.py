@@ -14,10 +14,14 @@ TEXT  = "#aca6a3"
 RED   = "#cc4444"
 
 
-def run_file_select(settings: Settings) -> str | None:
-    """Full-screen file picker. Returns chosen path or None if user quits."""
+def run_file_select(settings: Settings, cli_args_file: str | None = None) -> str | None:
+    """Full-screen file picker. Returns chosen path or None if user quits.
+
+    The list combines cwd, home, settings.extra_todo_files, and (if given) the
+    --file argument from this session.
+    """
     console = Console()
-    todo_files = _find_todo_files()
+    todo_files = _find_todo_files(cli_args_file, settings.extra_todo_files)
     cursor = 0
 
     while True:
@@ -34,15 +38,28 @@ def run_file_select(settings: Settings) -> str | None:
             result = _create_new_file(console, settings)
             if result:
                 return result
-            todo_files = _find_todo_files()  # refresh list
+            todo_files = _find_todo_files(cli_args_file, settings.extra_todo_files)
         elif key in ("q", "escape", "c-c"):
             return None
 
 
-def _find_todo_files() -> list[Path]:
+def _find_todo_files(extra_file: str | None = None, extras: list[str] | None = None) -> list[Path]:
     cwd = Path.cwd()
     home = Path.home()
     candidates: list[Path] = []
+
+    def _add(s: str) -> None:
+        try:
+            p = Path(s).expanduser().resolve()
+        except OSError:
+            return
+        if p.exists():
+            candidates.append(p)
+
+    if extra_file:
+        _add(extra_file)
+    for s in extras or []:
+        _add(s)
     for search_dir in [cwd, home]:
         candidates += sorted(search_dir.glob("*.todo"))
     return list(dict.fromkeys(candidates))
@@ -260,3 +277,4 @@ def _render(console: Console, files: list[Path], cursor: int) -> None:
     console.print()
     console.print(Text("─" * 60, style=GRAY))
     console.print(Text("  ↑↓ navigate  [enter] select  [n] new file  [q] quit", style=GRAY))
+    console.print(Text("  Tip: file not in list? Run  logwork --file <path>  to load it.", style=GRAY))

@@ -29,9 +29,15 @@ def run_log_progress_overlay(
     settings: Settings,
     main_lines: list[Text],
     console: Console,
+    todo_file: str | None = None,
 ) -> None:
-    """Log all entries with live progress overlay. Blocks until done or cancelled."""
+    """Log all entries with live progress overlay. Blocks until done or cancelled.
+
+    `todo_file` is the file the entries were parsed from (may differ from
+    settings.todo_file when --file is used). Mark-as-done writes go here.
+    """
     s = settings
+    source = todo_file or s.todo_file
     token = get_jira_token(s.jira_email or "")
     if not s.jira_url or not s.jira_email or not token:
         _show_msg(console, main_lines, "Jira not configured — open [S]ettings.")
@@ -45,6 +51,7 @@ def run_log_progress_overlay(
 
     statuses = [_PENDING] * len(entries)
     mark_errors: list[str] = []  # messages for todo-mark failures
+    api_errors:  list[str] = []  # messages for Jira API / network failures
 
     for idx, entry in enumerate(entries):
         statuses[idx] = _RUNNING
@@ -57,12 +64,12 @@ def run_log_progress_overlay(
                 work_date=entry.date,
                 comment=entry.comment,
             )
-            _append_audit(entry, s.todo_file)
+            _append_audit(entry, source)
 
             mark_ok = True
-            if s.todo_file:
+            if source:
                 try:
-                    result = mark_task_done(s.todo_file, entry.line_number)
+                    result = mark_task_done(source, entry.line_number)
                     if not result.get("success"):
                         mark_ok = False
                         mark_errors.append(
@@ -78,8 +85,12 @@ def run_log_progress_overlay(
             _render(console, main_lines, entries, statuses)
             _show_msg(console, main_lines, "Auth failed — check API token in [S]ettings.")
             return
-        except JiraAPIError:
+        except JiraAPIError as exc:
             statuses[idx] = _FAILED
+            api_errors.append(f"{entry.mapped_issue}: {exc}")
+        except Exception as exc:  # noqa: BLE001 — last-resort safety net
+            statuses[idx] = _FAILED
+            api_errors.append(f"{entry.mapped_issue}: unexpected error: {exc}")
 
     _render(console, main_lines, entries, statuses, mark_errors=mark_errors)
 
@@ -95,6 +106,13 @@ def run_log_progress_overlay(
     rows = _build_rows(entries, statuses)
     rows.append(Text(""))
     rows.append(Text(f"  {summary}", style=GREEN))
+    if api_errors:
+        rows.append(Text(""))
+        rows.append(Text("  Jira API failures (not logged):", style=RED))
+        for err in api_errors[:5]:
+            rows.append(Text(f"    {_FAILED} {err}", style=RED))
+        if len(api_errors) > 5:
+            rows.append(Text(f"    … and {len(api_errors) - 5} more", style=RED))
     if mark_errors:
         rows.append(Text(""))
         rows.append(Text("  Todo mark failures (Jira logged OK):", style=RED))

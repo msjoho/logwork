@@ -23,7 +23,15 @@ _FIELDS = [
     ("auto_write_description", "Write desc back",   "Editing"),
 ]
 
-# "  ▸ Label           " prefix = 2 + 2 + 14 + 2 = 20 chars
+# Cycle fields use a toggle UX (space cycles in place, enter cycles + advances)
+# instead of free-form text input.
+_CYCLE_FIELDS: dict[str, list[str]] = {
+    "show_all_entries":       ["true", "false"],
+    "auto_write_description": ["ask", "always", "never"],
+}
+
+# "  > Label           " prefix = 2 + 2 + 14 + 2 = 20 chars (ASCII marker keeps it
+# exactly 20 cells in every terminal — wide ▸ characters caused cursor offsets).
 _INPUT_COL_OFFSET = 20
 
 
@@ -62,19 +70,15 @@ def run_settings_overlay(
         sys.stdout.flush()
         move_cursor(input_row, input_col)
 
-        result = read_text_field("", default=values[field_key], nav_keys=True)
+        if field_key in _CYCLE_FIELDS:
+            result = _read_cycle_command()
+        else:
+            result = read_text_field("", default=values[field_key], nav_keys=True)
 
         if result is None:
             return None  # ESC → cancel
 
-        if isinstance(result, str):
-            # Normal text entry confirmed with Enter
-            values[field_key] = result if result != "" else values[field_key]
-            if field_idx < len(_FIELDS) - 1:
-                field_idx += 1
-            else:
-                return _confirm_and_apply(values, s, main_lines, console)
-        elif result == "up":
+        if result == "up":
             if field_idx > 0:
                 field_idx -= 1
         elif result == "down":
@@ -82,6 +86,48 @@ def run_settings_overlay(
                 field_idx += 1
         elif result == "c-s":
             return _confirm_and_apply(values, s, main_lines, console, skip_confirm=True)
+        elif result in ("cycle_stay", "cycle_advance"):
+            options = _CYCLE_FIELDS[field_key]
+            try:
+                i = options.index(values[field_key])
+            except ValueError:
+                i = -1
+            values[field_key] = options[(i + 1) % len(options)]
+            if result == "cycle_advance":
+                if field_idx < len(_FIELDS) - 1:
+                    field_idx += 1
+                else:
+                    return _confirm_and_apply(values, s, main_lines, console)
+        else:
+            # Normal text entry confirmed with Enter
+            values[field_key] = result if result != "" else values[field_key]
+            if field_idx < len(_FIELDS) - 1:
+                field_idx += 1
+            else:
+                return _confirm_and_apply(values, s, main_lines, console)
+
+
+def _read_cycle_command() -> str | None:
+    """Wait for one key on a cycle field. Returns one of:
+    'cycle_stay' (space — toggle in place),
+    'cycle_advance' (enter — toggle and advance),
+    'up' / 'down' / 'c-s', or None (esc).
+    """
+    while True:
+        key = read_key()
+        if key in ("escape", "c-c"):
+            return None
+        if key in ("up", "k"):
+            return "up"
+        if key in ("down", "j"):
+            return "down"
+        if key == "c-s":
+            return "c-s"
+        if key == "enter":
+            return "cycle_advance"
+        if key == " ":
+            return "cycle_stay"
+        # Ignore everything else.
 
 
 def _confirm_and_apply(
@@ -144,7 +190,7 @@ def _build_overlay_lines(values: dict[str, str], active_field: str | None) -> li
         if field_key == "jira_token" and display and active_field != "jira_token":
             display = "•" * min(len(display), 20)
 
-        marker  = "▸ " if field_key == active_field else "  "
+        marker  = "> " if field_key == active_field else "  "
         val_width = overlay_width - len(field_label) - 8
         style   = TEXT if field_key != active_field else f"bold {GREEN}"
         rows.append(Text(f"  {marker}{field_label:<14}  {display[:val_width]}", style=style))

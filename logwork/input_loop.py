@@ -43,6 +43,7 @@ def _read_key_win32() -> str:
     if ch == '\x7f': return 'backspace'
     if ch == '\x03': return 'c-c'
     if ch == '\x04': return 'c-d'
+    if ch == '\x13': return 'c-s'
     return ch
 
 

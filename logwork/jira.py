@@ -4,7 +4,7 @@ import re
 from typing import Optional
 from urllib.parse import urlparse
 import requests
-from requests.exceptions import HTTPError
+from requests.exceptions import HTTPError, RequestException
 
 
 class JiraAuthError(Exception):
@@ -57,6 +57,8 @@ class JiraClient:
             if e.response is not None and e.response.status_code == 401:
                 raise JiraAuthError("401 Unauthorized") from e
             raise JiraAPIError(str(e)) from e
+        except RequestException as e:
+            raise JiraAPIError(str(e)) from e
 
     def _post(self, url: str, body: dict) -> dict:
         try:
@@ -66,6 +68,8 @@ class JiraClient:
         except HTTPError as e:
             if e.response is not None and e.response.status_code == 401:
                 raise JiraAuthError("401 Unauthorized") from e
+            raise JiraAPIError(str(e)) from e
+        except RequestException as e:
             raise JiraAPIError(str(e)) from e
 
     def check_credentials(self) -> dict:

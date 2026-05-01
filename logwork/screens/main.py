@@ -96,7 +96,7 @@ def run_main_screen(settings: Settings, cli_args: CliArgs) -> None:
                 save_settings(settings)
 
         elif key == "enter":
-            _handle_log_all(console, settings, entries, cursor)
+            _handle_log_all(console, settings, entries, cursor, cli_args.file or settings.todo_file)
             reload()
 
         elif key == "S":
@@ -110,7 +110,7 @@ def run_main_screen(settings: Settings, cli_args: CliArgs) -> None:
 
         elif key == "f":
             from logwork.screens.file_select import run_file_select
-            chosen = run_file_select(settings)
+            chosen = run_file_select(settings, cli_args.file)
             if chosen:
                 settings.todo_file = chosen
                 save_settings(settings)
@@ -152,7 +152,13 @@ def _apply_mapping(entries: list[WorkEntry], key_val: str, issue_key: str, setti
         settings.key_mappings[key_val] = issue_key
 
 
-def _handle_log_all(console: Console, settings: Settings, entries: list[WorkEntry], cursor: int) -> None:
+def _handle_log_all(
+    console: Console,
+    settings: Settings,
+    entries: list[WorkEntry],
+    cursor: int,
+    todo_file: str | None,
+) -> None:
     unmapped = [e for e in entries if e.needs_mapping and not e.skipped]
     for e in unmapped:
         from logwork.screens.issue_select import run_issue_select_overlay
@@ -174,7 +180,7 @@ def _handle_log_all(console: Console, settings: Settings, entries: list[WorkEntr
 
     from logwork.screens.log_progress import run_log_progress_overlay
     main_lines = _capture_main_lines(console, settings, entries, cursor)
-    run_log_progress_overlay(loggable, settings, main_lines, console)
+    run_log_progress_overlay(loggable, settings, main_lines, console, todo_file)
 
 
 def _build_header(settings: Settings, entries: list[WorkEntry], cli_args: CliArgs, width: int) -> list[Text]:

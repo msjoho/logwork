@@ -25,6 +25,7 @@ class Settings:
     sort_mode: str = "date"
     date_format: str = "yyyy-mm-dd"
     new_file_root_keys: list[str] = field(default_factory=list)
+    extra_todo_files: list[str] = field(default_factory=list)
 
 
 def load_settings(path: Path = None) -> Settings:
@@ -49,6 +50,7 @@ def load_settings(path: Path = None) -> Settings:
         sort_mode=data.get("sort_mode", "date"),
         date_format=data.get("date_format", "yyyy-mm-dd"),
         new_file_root_keys=data.get("new_file_root_keys", []),
+        extra_todo_files=data.get("extra_todo_files", []),
     )
 
 

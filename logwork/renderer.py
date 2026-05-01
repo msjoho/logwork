@@ -63,6 +63,8 @@ def format_entry_row(
     e = entry
     is_gray     = e.skipped or (e.hours is not None and e.hours == 0.0)
     is_unmapped = e.needs_mapping and not is_gray
+    # Hide mapping column for entries that won't be logged (no hours, zero hours, or skipped).
+    hide_mapping = e.skipped or e.hours is None or e.hours == 0.0
 
     key_display   = (e.tag if e.tag else e.key_path) or "(root)"
     issue_display = e.mapped_issue or "?"
@@ -73,6 +75,11 @@ def format_entry_row(
     hours_str = f"{hours_display:<{_HOURS - 2}}"
     date_str  = f"{_format_date(e.date, date_format):<10}"
 
+    # Spacer that preserves column width when the mapping is hidden: 3 (" → ") + _ISSUE.
+    blank_map = " " * (3 + _ISSUE)
+    sep_plain   = blank_map     if hide_mapping else " → "
+    issue_plain = ""            if hide_mapping else issue_str
+
     desc_width = max(0, width - FIXED_WIDTH)
     desc = e.comment[:desc_width]
 
@@ -80,7 +87,7 @@ def format_entry_row(
 
     if dimmed:
         t.append(
-            f"  {num_str}{date_str}  {key_str} → {issue_str}  {hours_str}  · {desc}",
+            f"  {num_str}{date_str}  {key_str}{sep_plain}{issue_plain}  {hours_str}  · {desc}",
             style=DIM_ALL,
         )
         return t
@@ -89,35 +96,44 @@ def format_entry_row(
         t.append("▶ ", style=f"bold {GREEN}")
         t.append(num_str, style=GREEN)
         t.append(f"{date_str}  ", style=DIM)
-        t.append(f"{key_str} → {issue_str}  {hours_str}  · {desc}", style=DIM)
+        t.append(f"{key_str}{sep_plain}{issue_plain}  {hours_str}  · {desc}", style=DIM)
     elif is_gray:
-        t.append(f"  {num_str}{date_str}  {key_str} → {issue_str}  {hours_str}  · {desc}", style=DIM)
+        t.append(f"  {num_str}{date_str}  {key_str}{sep_plain}{issue_plain}  {hours_str}  · {desc}", style=DIM)
     elif selected and is_unmapped:
         t.append("▶ ", style=f"bold {GREEN}")
         t.append(num_str, style=GREEN)
         t.append(f"{date_str}  ", style=WHITE)
         t.append(key_str, style=RED)
-        t.append(" → ", style=TEXT)
-        t.append(issue_str, style=f"bold {RED}")
+        if hide_mapping:
+            t.append(blank_map, style=TEXT)
+        else:
+            t.append(" → ", style=TEXT)
+            t.append(issue_str, style=f"bold {RED}")
         t.append(f"  {hours_str}  · {desc}", style=TEXT)
     elif selected:
         t.append("▶ ", style=f"bold {GREEN}")
         t.append(num_str, style=GREEN)
         t.append(f"{date_str}  ", style=WHITE)
         t.append(key_str, style=GREEN)
-        t.append(" → ", style=TEXT)
-        t.append(issue_str, style=GREEN)
+        if hide_mapping:
+            t.append(blank_map, style=TEXT)
+        else:
+            t.append(" → ", style=TEXT)
+            t.append(issue_str, style=GREEN)
         t.append(f"  {hours_str}  · {desc}", style=TEXT)
     elif is_unmapped:
         t.append("! ", style=f"bold {RED}")
         t.append(num_str, style=RED)
         t.append(f"{date_str}  ", style=WHITE)
         t.append(key_str, style=RED)
-        t.append(" → ", style=TEXT)
-        t.append(issue_str, style=f"bold {RED}")
+        if hide_mapping:
+            t.append(blank_map, style=TEXT)
+        else:
+            t.append(" → ", style=TEXT)
+            t.append(issue_str, style=f"bold {RED}")
         t.append(f"  {hours_str}  · {desc}", style=TEXT)
     else:
-        t.append(f"  {num_str}{date_str}  {key_str} → {issue_str}  {hours_str}  · {desc}", style=TEXT)
+        t.append(f"  {num_str}{date_str}  {key_str}{sep_plain}{issue_plain}  {hours_str}  · {desc}", style=TEXT)
 
     return t
 
