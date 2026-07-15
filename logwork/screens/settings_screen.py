@@ -21,6 +21,9 @@ _FIELDS = [
     ("mapping_mode",           "Mode (key/tag)",    "Mapping"),
     ("skip_keys",              "Skip keys",         None),
     ("auto_write_description", "Write desc back",   "Editing"),
+    ("confirm_mode",           "Confirm mode",      "Logging"),
+    ("time_format",            "Time format",       None),
+    ("normalize_time_format",  "Normalize on log",  None),
 ]
 
 # Cycle fields use a toggle UX (space cycles in place, enter cycles + advances)
@@ -28,6 +31,9 @@ _FIELDS = [
 _CYCLE_FIELDS: dict[str, list[str]] = {
     "show_all_entries":       ["true", "false"],
     "auto_write_description": ["ask", "always", "never"],
+    "confirm_mode":           ["checkbox", "logged_tag"],
+    "time_format":            ["bracketed", "at", "plain"],
+    "normalize_time_format":  ["false", "true"],
 }
 
 # "  > Label           " prefix = 2 + 2 + 14 + 2 = 20 chars (ASCII marker keeps it
@@ -54,6 +60,9 @@ def run_settings_overlay(
         "mapping_mode":           s.mapping_mode,
         "skip_keys":              ", ".join(s.skip_keys),
         "auto_write_description": s.auto_write_description,
+        "confirm_mode":           s.confirm_mode,
+        "time_format":            s.time_format,
+        "normalize_time_format":  "true" if s.normalize_time_format else "false",
     }
 
     field_idx = 0
@@ -169,6 +178,13 @@ def _confirm_and_apply(
         else "ask"
     )
     s.date_format = values["date_format"] or "yyyy-mm-dd"
+    s.confirm_mode = (
+        values["confirm_mode"] if values["confirm_mode"] in ("checkbox", "logged_tag") else "checkbox"
+    )
+    s.time_format = (
+        values["time_format"] if values["time_format"] in ("bracketed", "at", "plain") else "bracketed"
+    )
+    s.normalize_time_format = values["normalize_time_format"].lower() in ("true", "yes", "1")
 
     return s
 

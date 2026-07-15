@@ -26,6 +26,9 @@ class Settings:
     date_format: str = "yyyy-mm-dd"
     new_file_root_keys: list[str] = field(default_factory=list)
     extra_todo_files: list[str] = field(default_factory=list)
+    confirm_mode: str = "checkbox"    # "checkbox" | "logged_tag"
+    time_format: str = "bracketed"    # "bracketed" | "at" | "plain"
+    normalize_time_format: bool = False  # rewrite token to time_format on successful log
 
 
 def load_settings(path: Path = None) -> Settings:
@@ -51,6 +54,9 @@ def load_settings(path: Path = None) -> Settings:
         date_format=data.get("date_format", "yyyy-mm-dd"),
         new_file_root_keys=data.get("new_file_root_keys", []),
         extra_todo_files=data.get("extra_todo_files", []),
+        confirm_mode=data.get("confirm_mode", "checkbox"),
+        time_format=data.get("time_format", "bracketed"),
+        normalize_time_format=data.get("normalize_time_format", False),
     )
 
 

@@ -4,7 +4,10 @@ import sys
 from copy import deepcopy
 from rich.console import Console
 from rich.text import Text
-from logwork.parser import WorkEntry, parse_time_token, update_hours_in_file, update_description_in_file
+from logwork.parser import (
+    WorkEntry, extract_time_token, strip_time_wrapper, wrap_time_token,
+    write_time_token, update_description_in_file,
+)
 from logwork.settings import Settings
 from logwork.input_loop import render_overlay, move_cursor, read_text_field
 
@@ -23,11 +26,12 @@ def run_edit_overlay(
     settings: Settings,
     main_lines: list[Text],
     console: Console,
+    todo_file: str | None = None,
 ) -> WorkEntry | None:
     """Show edit overlay. Returns updated WorkEntry or None if cancelled."""
     hours_val = _prompt_field(
         entry=entry, settings=settings, main_lines=main_lines, console=console,
-        active_field="hours", current_hours=entry.hours_str or "", current_desc=entry.description,
+        active_field="hours", current_hours=strip_time_wrapper(entry.hours_str or ""), current_desc=entry.description,
     )
     if hours_val is None:
         return None
@@ -39,7 +43,25 @@ def run_edit_overlay(
     if desc_val is None:
         return None
 
-    return _apply_edit(entry, settings, hours_val, desc_val)
+    return _apply_edit(entry, settings, hours_val, desc_val, todo_file=todo_file)
+
+
+def run_hours_only_overlay(
+    entry: WorkEntry,
+    settings: Settings,
+    main_lines: list[Text],
+    console: Console,
+    todo_file: str | None = None,
+) -> WorkEntry | None:
+    """Prompt only for hours — used to resolve duration ranges before logging."""
+    hours_val = _prompt_field(
+        entry=entry, settings=settings, main_lines=main_lines, console=console,
+        active_field="hours", current_hours=strip_time_wrapper(entry.hours_str or ""), current_desc=entry.description,
+        hint="Enter a value (e.g. 1.5h) — a range will be skipped.",
+    )
+    if hours_val is None:
+        return None
+    return _apply_edit(entry, settings, hours_val, entry.description, todo_file=todo_file)
 
 
 def _prompt_field(
@@ -50,6 +72,7 @@ def _prompt_field(
     active_field: str,
     current_hours: str,
     current_desc: str,
+    hint: str | None = None,
 ) -> str | None:
     """Render the edit overlay with the active field marked, collect input.
 
@@ -78,8 +101,11 @@ def _prompt_field(
         Text(""),
         _row("Desc",  active_field == "desc",  current_desc),
         Text(""),
-        Text(f"  {'[↵] confirm   [esc] cancel':<{inner}}", style=f"bold {GREEN}"),
     ]
+    if hint:
+        overlay_lines.append(Text(f"  {hint:<{inner}}"[:overlay_width], style=GRAY))
+        overlay_lines.append(Text(""))
+    overlay_lines.append(Text(f"  {'[↵] confirm   [esc] cancel':<{inner}}", style=f"bold {GREEN}"))
 
     ol_row, ol_col = render_overlay(console, main_lines, overlay_lines)
 
@@ -104,24 +130,31 @@ def _apply_edit(
     settings: Settings,
     new_hours_str: str,
     new_desc: str,
+    todo_file: str | None = None,
 ) -> WorkEntry | None:
     updated = deepcopy(entry)
-    todo_path = settings.todo_file
+    todo_path = todo_file or settings.todo_file
 
     if new_hours_str:
-        hours, parsed_str, _ = parse_time_token(new_hours_str)
-        if hours is None:
+        token = extract_time_token(new_hours_str)
+        if token.hours is None and not token.is_range:
             return None
-        updated.hours = hours
-        updated.hours_str = parsed_str or new_hours_str
-        if hours == 0.0:
+        updated.hours       = token.hours
+        updated.hours_min   = token.hours_min
+        updated.hours_max   = token.hours_max
+        updated.needs_hours = token.is_range
+        updated.hours_str   = wrap_time_token(strip_time_wrapper(token.hours_str), settings.time_format)
+        if token.hours == 0.0:
             updated.skipped = True
     else:
         updated.hours = None
         updated.hours_str = ""
+        updated.hours_min = updated.hours_max = None
+        updated.needs_hours = False
 
     if todo_path and updated.hours_str != entry.hours_str and entry.hours_str:
-        update_hours_in_file(todo_path, entry.line_number, entry.hours_str, updated.hours_str)
+        write_time_token(todo_path, entry.line_number, entry.hours_str,
+                         updated.hours_str, settings.time_format)
 
     updated.description = new_desc
     updated.comment = new_desc

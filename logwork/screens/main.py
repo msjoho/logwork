@@ -38,12 +38,17 @@ def run_main_screen(settings: Settings, cli_args: CliArgs) -> None:
     entries: list[WorkEntry] = []
     cursor = 0
     error_msg: str | None = None
+    loaded_file: str | None = None
 
     def reload():
-        nonlocal entries, cursor, error_msg
+        nonlocal entries, cursor, error_msg, loaded_file
+        target = cli_args.file or settings.todo_file
+        previous = entries if target == loaded_file else []
         cursor = 0
         error_msg = None
         entries = _load_entries(settings, cli_args, console)
+        _carry_manual_skips(previous, entries)
+        loaded_file = target
 
     reload()
 
@@ -73,12 +78,16 @@ def run_main_screen(settings: Settings, cli_args: CliArgs) -> None:
             e = get_flat_entries(entries, settings.sort_mode)[cursor]
             e.skipped = not e.skipped
 
+        elif key == "r":
+            reload()
+
         elif key == "e" and entries:
             from logwork.screens.edit import run_edit_overlay
             flat = get_flat_entries(entries, settings.sort_mode)
             e = flat[cursor]
             main_lines = _capture_main_lines(console, settings, entries, cursor)
-            updated = run_edit_overlay(e, settings, main_lines, console)
+            updated = run_edit_overlay(e, settings, main_lines, console,
+                                       cli_args.file or settings.todo_file)
             if updated is not None:
                 for i, x in enumerate(entries):
                     if x is e:
@@ -96,8 +105,10 @@ def run_main_screen(settings: Settings, cli_args: CliArgs) -> None:
                 save_settings(settings)
 
         elif key == "enter":
-            _handle_log_all(console, settings, entries, cursor, cli_args.file or settings.todo_file)
+            notice = _handle_log_all(console, settings, entries, cursor,
+                                     cli_args.file or settings.todo_file)
             reload()
+            error_msg = notice
 
         elif key == "S":
             from logwork.screens.settings_screen import run_settings_overlay
@@ -133,6 +144,7 @@ def _load_entries(settings: Settings, cli_args: CliArgs, console: Console) -> li
             tag_mappings=s.tag_mappings,
             mapping_mode=s.mapping_mode,
             skip_keys=s.skip_keys or None,
+            confirm_mode=s.confirm_mode,
         )
     except FileNotFoundError:
         console.print(Text(f"  File not found: {todo_file}", style="#cc4444"))
@@ -152,23 +164,61 @@ def _apply_mapping(entries: list[WorkEntry], key_val: str, issue_key: str, setti
         settings.key_mappings[key_val] = issue_key
 
 
+def _carry_manual_skips(old_entries: list[WorkEntry], new_entries: list[WorkEntry]) -> None:
+    """Re-apply session-only manual skips (s key) after a reload re-parsed the file.
+
+    Auto-skips (skip_key set) re-derive on parse and are ignored here. Matching
+    on (line_number, description) drops stale skips when a line changed.
+    """
+    carried = {
+        (e.line_number, e.description)
+        for e in old_entries
+        if e.skipped and not e.skip_key
+    }
+    if not carried:
+        return
+    for e in new_entries:
+        if not e.skipped and (e.line_number, e.description) in carried:
+            e.skipped = True
+
+
 def _handle_log_all(
     console: Console,
     settings: Settings,
     entries: list[WorkEntry],
     cursor: int,
     todo_file: str | None,
-) -> None:
+) -> str | None:
+    """Run the log-all pass. Returns a notice for the main screen, or None."""
     unmapped = [e for e in entries if e.needs_mapping and not e.skipped]
     for e in unmapped:
         from logwork.screens.issue_select import run_issue_select_overlay
         main_lines = _capture_main_lines(console, settings, entries, cursor)
         result = run_issue_select_overlay(e, settings, main_lines, console)
         if result is None:
-            return
+            return None
         key_val, issue_key = result
         _apply_mapping(entries, key_val, issue_key, settings)
         save_settings(settings)
+
+    unresolved = [e for e in entries if e.needs_hours and not e.skipped]
+    skipped_ranges = 0
+    for e in unresolved:
+        from logwork.screens.edit import run_hours_only_overlay
+        main_lines = _capture_main_lines(console, settings, entries, cursor)
+        updated = run_hours_only_overlay(e, settings, main_lines, console, todo_file)
+        if updated is None or updated.needs_hours:
+            skipped_ranges += 1
+            continue  # esc / still a range → excluded from this logging pass
+        for i, x in enumerate(entries):
+            if x is e:
+                entries[i] = updated
+                break
+
+    notice = (
+        f"{skipped_ranges} {'entry' if skipped_ranges == 1 else 'entries'} skipped (unresolved range)"
+        if skipped_ranges else None
+    )
 
     loggable = [
         e for e in entries
@@ -176,11 +226,12 @@ def _handle_log_all(
         and e.mapped_issue not in ("skip", "?")
     ]
     if not loggable:
-        return
+        return notice
 
     from logwork.screens.log_progress import run_log_progress_overlay
     main_lines = _capture_main_lines(console, settings, entries, cursor)
     run_log_progress_overlay(loggable, settings, main_lines, console, todo_file)
+    return notice
 
 
 def _build_header(settings: Settings, entries: list[WorkEntry], cli_args: CliArgs, width: int) -> list[Text]:
@@ -210,7 +261,7 @@ def _build_footer(sort_mode: str, width: int) -> list[Text]:
     t.append("[d]ate", style=d_style)
     t.append("  ", style=GRAY)
     t.append("[i]ssue", style=i_style)
-    t.append("    [e]dit  [s]kip  [m]ap  [enter] log all  [S]ettings  [f] file  [q]uit", style=GRAY)
+    t.append("    [e]dit  [s]kip  [m]ap  [r]efresh  [enter] log all  [S]ettings  [f] file  [q]uit", style=GRAY)
     return [Text("─" * width, style=GRAY), t]
 
 

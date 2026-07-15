@@ -74,3 +74,43 @@ def test_group_by_issue_unmapped_last():
 def test_format_group_header_fills_width():
     text = format_group_header("Monday, April 5", "3.5h", width=80, is_unmapped=False)
     assert len(text.plain) == 80
+
+
+def test_format_entry_row_range_hours_red():
+    e = _entry(hours=None, hours_str="1-2h")
+    e.needs_hours = True
+    e.hours_min, e.hours_max = 1.0, 2.0
+    row = format_entry_row(e, 0, selected=False, width=80)
+    assert "1-2h" in row.plain
+    assert any(span.style == "bold #cc4444" for span in row._spans)
+
+
+def test_format_entry_row_range_keeps_mapping_column():
+    e = _entry(hours=None, hours_str="1-2h", mapped_issue="IIAT-456")
+    e.needs_hours = True
+    row = format_entry_row(e, 0, selected=False, width=80)
+    assert "→" in row.plain
+    assert "IIAT-456" in row.plain
+
+
+def test_format_entry_row_no_hours_still_hides_mapping():
+    e = _entry(hours=None, hours_str="")
+    row = format_entry_row(e, 0, selected=False, width=80)
+    assert "→" not in row.plain
+
+
+def test_format_entry_row_hours_shown_plain():
+    e = _entry(hours=2.0, hours_str="[2h]")
+    plain = format_entry_row(e, 0, selected=False, width=80).plain
+    assert "2h" in plain
+    assert "[2h]" not in plain
+
+
+def test_format_entry_row_at_range_shown_plain_and_red():
+    e = _entry(hours=None, hours_str="@1-2h")
+    e.needs_hours = True
+    e.hours_min, e.hours_max = 1.0, 2.0
+    row = format_entry_row(e, 0, selected=False, width=80)
+    assert "1-2h" in row.plain
+    assert "@1-2h" not in row.plain
+    assert any(span.style == "bold #cc4444" for span in row._spans)

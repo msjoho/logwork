@@ -8,10 +8,11 @@ from typing import Optional
 # ── Patterns ────────────────────────────────────────────────────────────────
 TAG_RE        = re.compile(r'@\w+(?:\([^)]*\))?')
 DONE_RE       = re.compile(r'@done\([^)]*\)', re.IGNORECASE)
+LOGGED_RE     = re.compile(r'@logged\([^)]*\)', re.IGNORECASE)
 PRIORITY_TAGS = {"low", "medium", "high", "critical"}
 SKIP_TAGS     = {
     "done", "cancel", "cancelled", "high", "medium", "low", "critical",
-    "today", "tomorrow", "next", "waiting", "someday",
+    "today", "tomorrow", "next", "waiting", "someday", "logged",
 }
 
 # New format: [2h]  [2.5h]  [30m]  [2h30m]  [1.5h]
@@ -22,6 +23,14 @@ TIME_RE_BRACKETED = re.compile(
 TIME_RE_LEGACY = re.compile(
     r'(?:(\d+(?:\.\d+)?)h(?:(\d+(?:\.\d+)?)m)?|(\d+(?:\.\d+)?)m)'
 )
+# @-prefixed format: @2h  @1h30m  @30m  — (?!\w) stops @2h matching inside @2half
+TIME_RE_AT = re.compile(
+    r'@(?:(\d+(?:\.\d+)?)h(?:(\d+(?:\.\d+)?)m)?|(\d+(?:\.\d+)?)m)(?!\w)'
+)
+# Duration ranges: both sides are hour values — [1-2h]  @0.5-1h  1-2h
+RANGE_RE_BRACKETED = re.compile(r'\[(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)h\]')
+RANGE_RE_AT        = re.compile(r'@(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)h(?!\w)')
+RANGE_RE_LEGACY    = re.compile(r'(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)h(?!\w)')
 
 MONTH_NAMES = {
     "january": 1, "february": 2, "march": 3, "april": 4,
@@ -52,6 +61,22 @@ class WorkEntry:
     needs_mapping: bool
     skipped: bool = False
     skip_key: str = ""   # the skip_keys entry that caused this to be auto-skipped
+    hours_min: Optional[float] = None
+    hours_max: Optional[float] = None
+    needs_hours: bool = False
+
+
+@dataclass
+class TimeToken:
+    hours: Optional[float]        # concrete hours; None when range or no token
+    hours_str: str                # token exactly as written, incl. wrapper; "" if absent
+    description: str              # text with the token removed
+    hours_min: Optional[float] = None
+    hours_max: Optional[float] = None
+
+    @property
+    def is_range(self) -> bool:
+        return self.hours_min is not None
 
 
 def _hours_from_match(m: re.Match) -> float:
@@ -64,37 +89,64 @@ def _hours_from_match(m: re.Match) -> float:
     return float(m_str) / 60.0
 
 
-def parse_time_token(text: str) -> tuple[Optional[float], str, str]:
+def extract_time_token(text: str) -> TimeToken:
+    """Find a time token — range or single value — in any supported style.
+
+    Style precedence: bracketed, @-prefixed, legacy positional (start/end of
+    the tag-stripped text). Within each style, ranges win over singles at the
+    same position.
     """
-    Find time token in text. Tries bracketed format first ([2h], [30m], [1h30m]),
-    then falls back to legacy positional format (2h, 30m) at start or end.
-    Returns (hours, hours_str, description_without_token).
-    Returns (None, "", text) if no token found.
-    """
-    # New format: bracket anywhere
+    def _clean_span(m: re.Match) -> str:
+        # m matched against `text` — splice by span so we never touch an
+        # earlier, unrelated occurrence of the same substring (e.g. @2half
+        # containing @2h as a prefix).
+        return re.sub(r'\s+', ' ', text[:m.start()] + text[m.end():]).strip()
+
+    def _clean_legacy(token: str) -> str:
+        # m matched against `tag_stripped`, whose offsets don't map back to
+        # `text` — remove the token at a word boundary instead of splicing.
+        pattern = re.escape(token) + r'(?!\w)'
+        return re.sub(r'\s+', ' ', re.sub(pattern, '', text, count=1)).strip()
+
+    m = RANGE_RE_BRACKETED.search(text)
+    if m:
+        return TimeToken(None, m.group(0), _clean_span(m),
+                         float(m.group(1)), float(m.group(2)))
     m = TIME_RE_BRACKETED.search(text)
     if m:
-        hours_str = m.group(0)
-        hours = _hours_from_match(m)
-        clean = re.sub(r'\s+', ' ', text.replace(hours_str, "", 1)).strip()
-        return hours, hours_str, clean
+        return TimeToken(_hours_from_match(m), m.group(0), _clean_span(m))
 
-    # Legacy format: must be at start or end of tag-stripped text
+    m = RANGE_RE_AT.search(text)
+    if m:
+        return TimeToken(None, m.group(0), _clean_span(m),
+                         float(m.group(1)), float(m.group(2)))
+    m = TIME_RE_AT.search(text)
+    if m:
+        return TimeToken(_hours_from_match(m), m.group(0), _clean_span(m))
+
     tag_stripped = TAG_RE.sub("", text).strip()
+    m = RANGE_RE_LEGACY.match(tag_stripped)
+    if m:
+        return TimeToken(None, m.group(0), _clean_legacy(m.group(0)),
+                         float(m.group(1)), float(m.group(2)))
     m = TIME_RE_LEGACY.match(tag_stripped)
     if m:
-        hours_str = m.group(0)
-        hours = _hours_from_match(m)
-        clean = re.sub(r'\s+', ' ', text.replace(hours_str, "", 1)).strip()
-        return hours, hours_str, clean
+        return TimeToken(_hours_from_match(m), m.group(0), _clean_legacy(m.group(0)))
+    for m in RANGE_RE_LEGACY.finditer(tag_stripped):
+        if not tag_stripped[m.end():].strip():
+            return TimeToken(None, m.group(0), _clean_legacy(m.group(0)),
+                             float(m.group(1)), float(m.group(2)))
     for m in TIME_RE_LEGACY.finditer(tag_stripped):
         if not tag_stripped[m.end():].strip():
-            hours_str = m.group(0)
-            hours = _hours_from_match(m)
-            clean = re.sub(r'\s+', ' ', text.replace(hours_str, "", 1)).strip()
-            return hours, hours_str, clean
+            return TimeToken(_hours_from_match(m), m.group(0), _clean_legacy(m.group(0)))
 
-    return None, "", text
+    return TimeToken(None, "", text)
+
+
+def parse_time_token(text: str) -> tuple[Optional[float], str, str]:
+    """Backward-compatible wrapper. Returns (hours, hours_str, description)."""
+    t = extract_time_token(text)
+    return t.hours, t.hours_str, t.description
 
 
 def _indent(line: str) -> int:
@@ -115,6 +167,7 @@ def _infer_year(month_num: int, day_num: int, reference: date) -> int:
 def _clean_comment(text: str) -> str:
     """Strip @done timestamps and priority tags, collapse whitespace."""
     text = DONE_RE.sub("", text)
+    text = LOGGED_RE.sub("", text)
 
     def _replace(m: re.Match) -> str:
         word = m.group(0)[1:].lower().split("(")[0]
@@ -135,6 +188,7 @@ def parse_todo_file(
     mapping_mode: str = "key",
     reference_date: Optional[date] = None,
     skip_keys: Optional[list[str]] = None,
+    confirm_mode: str = "checkbox",
 ) -> list[WorkEntry]:
     key_mappings = key_mappings or {}
     tag_mappings = tag_mappings or {}
@@ -203,7 +257,12 @@ def parse_todo_file(
             cat_stack.append((level, cm.group(2).strip()))
             continue
 
-        if CHECKBOX_OPEN not in line:
+        if confirm_mode == "logged_tag":
+            if CHECKBOX_OPEN not in line and CHECKBOX_DONE not in line:
+                continue  # cancelled (✘)
+            if LOGGED_RE.search(line):
+                continue  # already logged to Jira
+        elif CHECKBOX_OPEN not in line:
             continue  # done / cancelled
 
         in_range = start_dt <= current_day <= end_dt
@@ -215,9 +274,10 @@ def parse_todo_file(
             continue
 
         raw_text = tm.group(2)
-        hours, hours_str, description = parse_time_token(raw_text)
+        token = extract_time_token(raw_text)
+        hours, hours_str, description = token.hours, token.hours_str, token.description
 
-        if hours is None and not show_all:
+        if hours is None and not token.is_range and not show_all:
             continue
 
         # Build key path (all category levels, no stripping)
@@ -246,7 +306,7 @@ def parse_todo_file(
         else:
             task_tags = [
                 m.group(0)[1:].lower()
-                for m in TAG_RE.finditer(raw_text)
+                for m in TAG_RE.finditer(description)
                 if m.group(0)[1:].lower().split("(")[0] not in SKIP_TAGS
             ]
             tag = next((t for t in task_tags if t in tag_mappings), task_tags[0] if task_tags else "")
@@ -267,6 +327,9 @@ def parse_todo_file(
             needs_mapping=not is_auto_skipped and mapped is None,
             skipped=is_auto_skipped,
             skip_key=matched_skip_key,
+            hours_min=token.hours_min,
+            hours_max=token.hours_max,
+            needs_hours=token.is_range,
         ))
 
     return entries
@@ -300,11 +363,87 @@ def mark_task_done(path: str, line_number: int) -> dict:
     return {"success": True, "line_number": line_number}
 
 
-def update_hours_in_file(path: str, line_number: int, old_hours_str: str, new_hours_str: str) -> None:
+def mark_task_logged(path: str, line_number: int, issue: str, duration: str) -> dict:
+    """Append @logged(duration, issue, timestamp) to a task line.
+
+    Used in logged_tag confirm mode: the checkbox is left untouched — the tag
+    alone records that the entry was posted to Jira.
+    """
     lines = _read_lines(path)
     idx = line_number - 1
-    lines[idx] = lines[idx].replace(old_hours_str, new_hours_str, 1)
+    if idx < 0 or idx >= len(lines):
+        return {"success": False, "error": f"Line {line_number} out of range"}
+    line = lines[idx]
+    if CHECKBOX_OPEN not in line and CHECKBOX_DONE not in line:
+        return {"success": False, "error": f"Line {line_number} is not a task line"}
+    if LOGGED_RE.search(line):
+        return {"success": False, "error": f"Line {line_number} already has @logged tag"}
+    now = datetime.now().strftime("%y-%m-%d %H:%M")
+    new_line = line.rstrip("\n").rstrip() + f" @logged({duration}, {issue}, {now})\n"
+    lines[idx] = new_line
     _write_lines(path, lines)
+    return {"success": True, "line_number": line_number}
+
+
+_TASK_LINE_RE = re.compile(r'^(\s*)([☐✔✘])\s*(.*?)\s*$')
+
+
+def strip_time_wrapper(hours_str: str) -> str:
+    """'[2h]' → '2h', '@1-2h' → '1-2h', bare tokens pass through."""
+    s = hours_str.strip()
+    if s.startswith("[") and s.endswith("]"):
+        return s[1:-1]
+    if s.startswith("@"):
+        return s[1:]
+    return s
+
+
+def wrap_time_token(body: str, time_format: str) -> str:
+    """Wrap a bare token body ('2h', '1-2h') in the configured write style."""
+    if time_format == "at":
+        return f"@{body}"
+    if time_format == "plain":
+        return body
+    return f"[{body}]"
+
+
+def _replace_token_once(text: str, old: str, new: str) -> str:
+    """Replace old with new at a token boundary (not inside a longer word)."""
+    if not old:
+        return text
+    pattern = re.escape(old) + (r'(?!\w)' if old[-1].isalnum() else '')
+    return re.sub(pattern, lambda _m: new, text, count=1)
+
+
+def write_time_token(path: str, line_number: int, old_token: str,
+                     new_token: str, time_format: str = "bracketed") -> None:
+    """Replace old_token with new_token on the given line.
+
+    bracketed/at replace in place. plain removes the old token and inserts the
+    bare token right after the checkbox, so the positional parse rule for bare
+    tokens always holds.
+    """
+    lines = _read_lines(path)
+    idx = line_number - 1
+    if idx < 0 or idx >= len(lines):
+        return
+    line = lines[idx].rstrip("\n")
+    if time_format == "plain":
+        m = _TASK_LINE_RE.match(line)
+        if m:
+            rest = _replace_token_once(m.group(3), old_token, "") if old_token else m.group(3)
+            rest = re.sub(r'\s{2,}', ' ', rest).strip()
+            line = f"{m.group(1)}{m.group(2)} {new_token} {rest}".rstrip()
+        else:
+            line = _replace_token_once(line, old_token, new_token)
+    else:
+        line = _replace_token_once(line, old_token, new_token)
+    lines[idx] = line + "\n"
+    _write_lines(path, lines)
+
+
+def update_hours_in_file(path: str, line_number: int, old_hours_str: str, new_hours_str: str) -> None:
+    write_time_token(path, line_number, old_hours_str, new_hours_str, "bracketed")
 
 
 def update_description_in_file(path: str, line_number: int, old_description: str, new_description: str) -> None:

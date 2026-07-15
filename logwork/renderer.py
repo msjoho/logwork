@@ -2,7 +2,7 @@ from __future__ import annotations
 from datetime import datetime, date as _date
 from itertools import groupby
 from rich.text import Text
-from logwork.parser import WorkEntry
+from logwork.parser import WorkEntry, strip_time_wrapper
 
 # ── Colour palette ────────────────────────────────────────────────────────────
 GREEN       = "#93C572"
@@ -63,12 +63,13 @@ def format_entry_row(
     e = entry
     is_gray     = e.skipped or (e.hours is not None and e.hours == 0.0)
     is_unmapped = e.needs_mapping and not is_gray
-    # Hide mapping column for entries that won't be logged (no hours, zero hours, or skipped).
-    hide_mapping = e.skipped or e.hours is None or e.hours == 0.0
+    # Hide mapping column for entries that won't be logged (no hours, zero hours,
+    # or skipped). Unresolved ranges WILL be logged after resolution — keep it.
+    hide_mapping = e.skipped or (e.hours is None and not e.needs_hours) or e.hours == 0.0
 
     key_display   = (e.tag if e.tag else e.key_path) or "(root)"
     issue_display = e.mapped_issue or "?"
-    hours_display = e.hours_str if e.hours_str else "—"
+    hours_display = strip_time_wrapper(e.hours_str) if e.hours_str else "—"
     num_str   = f"{index + 1:<{_NUM}}"
     key_str   = f"{key_display:<{_KEY}}"
     issue_str = f"{issue_display:<{_ISSUE}}"
@@ -92,13 +93,23 @@ def format_entry_row(
         )
         return t
 
+    # Unresolved ranges show their hours in red — they must be set before logging.
+    range_red = e.needs_hours and not is_gray
+
+    def _tail(base_style: str) -> None:
+        t.append("  ", style=base_style)
+        t.append(hours_str, style=f"bold {RED}" if range_red else base_style)
+        t.append(f"  · {desc}", style=base_style)
+
     if selected and is_gray:
         t.append("▶ ", style=f"bold {GREEN}")
         t.append(num_str, style=GREEN)
         t.append(f"{date_str}  ", style=DIM)
-        t.append(f"{key_str}{sep_plain}{issue_plain}  {hours_str}  · {desc}", style=DIM)
+        t.append(f"{key_str}{sep_plain}{issue_plain}", style=DIM)
+        _tail(DIM)
     elif is_gray:
-        t.append(f"  {num_str}{date_str}  {key_str}{sep_plain}{issue_plain}  {hours_str}  · {desc}", style=DIM)
+        t.append(f"  {num_str}{date_str}  {key_str}{sep_plain}{issue_plain}", style=DIM)
+        _tail(DIM)
     elif selected and is_unmapped:
         t.append("▶ ", style=f"bold {GREEN}")
         t.append(num_str, style=GREEN)
@@ -109,7 +120,7 @@ def format_entry_row(
         else:
             t.append(" → ", style=TEXT)
             t.append(issue_str, style=f"bold {RED}")
-        t.append(f"  {hours_str}  · {desc}", style=TEXT)
+        _tail(TEXT)
     elif selected:
         t.append("▶ ", style=f"bold {GREEN}")
         t.append(num_str, style=GREEN)
@@ -120,7 +131,7 @@ def format_entry_row(
         else:
             t.append(" → ", style=TEXT)
             t.append(issue_str, style=GREEN)
-        t.append(f"  {hours_str}  · {desc}", style=TEXT)
+        _tail(TEXT)
     elif is_unmapped:
         t.append("! ", style=f"bold {RED}")
         t.append(num_str, style=RED)
@@ -131,9 +142,10 @@ def format_entry_row(
         else:
             t.append(" → ", style=TEXT)
             t.append(issue_str, style=f"bold {RED}")
-        t.append(f"  {hours_str}  · {desc}", style=TEXT)
+        _tail(TEXT)
     else:
-        t.append(f"  {num_str}{date_str}  {key_str}{sep_plain}{issue_plain}  {hours_str}  · {desc}", style=TEXT)
+        t.append(f"  {num_str}{date_str}  {key_str}{sep_plain}{issue_plain}", style=TEXT)
+        _tail(TEXT)
 
     return t
 
