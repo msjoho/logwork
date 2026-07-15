@@ -4,7 +4,10 @@ from datetime import datetime
 from pathlib import Path
 from rich.console import Console
 from rich.text import Text
-from logwork.parser import WorkEntry, mark_task_done
+from logwork.parser import (
+    WorkEntry, mark_task_done, mark_task_logged, strip_time_wrapper,
+    wrap_time_token, write_time_token,
+)
 from logwork.settings import Settings, get_jira_token
 from logwork.jira import JiraClient, JiraAuthError, JiraAPIError
 from logwork.input_loop import render_overlay, read_key
@@ -22,6 +25,22 @@ _RUNNING  = "⋯"
 _DONE     = "✔"
 _FAILED   = "✘"
 _NO_MARK  = "⚠"    # logged to Jira but todo mark failed
+
+
+def _confirm_in_todo(source: str, entry: WorkEntry, settings: Settings) -> dict:
+    """Write the logging confirmation to the todo file, per confirm_mode."""
+    if settings.normalize_time_format and entry.hours_str:
+        desired = wrap_time_token(strip_time_wrapper(entry.hours_str), settings.time_format)
+        if desired != entry.hours_str:
+            try:
+                write_time_token(source, entry.line_number, entry.hours_str,
+                                 desired, settings.time_format)
+            except OSError:
+                pass  # the confirm mark below hits the same file and reports the failure
+    if settings.confirm_mode == "logged_tag":
+        duration = strip_time_wrapper(entry.hours_str) or f"{entry.hours:g}h"
+        return mark_task_logged(source, entry.line_number, entry.mapped_issue or "", duration)
+    return mark_task_done(source, entry.line_number)
 
 
 def run_log_progress_overlay(
@@ -69,7 +88,7 @@ def run_log_progress_overlay(
             mark_ok = True
             if source:
                 try:
-                    result = mark_task_done(source, entry.line_number)
+                    result = _confirm_in_todo(source, entry, s)
                     if not result.get("success"):
                         mark_ok = False
                         mark_errors.append(
@@ -150,7 +169,7 @@ def _build_rows(entries: list[WorkEntry], statuses: list[str]) -> list[Text]:
         else:
             st_style = GRAY
         desc_w = max(0, overlay_width - 28)
-        line = f"  {status}  {entry.mapped_issue:<12}{entry.hours_str:<8}{entry.comment[:desc_w]}"
+        line = f"  {status}  {entry.mapped_issue:<12}{strip_time_wrapper(entry.hours_str):<8}{entry.comment[:desc_w]}"
         rows.append(Text(line, style=st_style))
 
     rows.append(Text("─" * overlay_width, style=GRAY))

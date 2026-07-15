@@ -83,6 +83,7 @@ logwork --file path.todo   # override todo file for this run
 | `e` | Edit hours or description |
 | `s` | Skip / unskip entry |
 | `m` | Map Jira issue for entry |
+| `r` | Refresh (re-read the todo file) |
 | `Enter` | Confirm and log all |
 | `S` | Settings |
 | `f` | Change todo file |
@@ -114,11 +115,15 @@ April 2026:
 - **Day header** (indented, ≥2 spaces): `<DD> [<Wkd>]:`. The weekday is optional. Empty days are fine — they just have nothing under them.
 - **Category** (deeper indent): `<Name>:`. Categories nest, and the dot-joined path (e.g. `Project1.Backend`) is what *key mode* maps onto a Jira issue.
 - **Task** (deepest indent): `☐ <description>` plus a time token. Time formats:
-  - Bracketed (preferred, can appear anywhere in the description): `[2h]`, `[2.5h]`, `[30m]`, `[2h30m]`
-  - Legacy positional (must be at the start or end of the description): `2h`, `2.5h`, `30m`, `2h30m`
+  - Bracketed (default, can appear anywhere in the description): `[2h]`, `[2.5h]`, `[30m]`, `[2h30m]`
+  - `@`-prefixed (anywhere): `@2h`, `@30m`, `@1h30m`
+  - Plain positional (must be at the start or end of the description): `2h`, `2.5h`, `30m`, `2h30m`
+  - **Duration ranges** (any of the above styles): `[1-2h]`, `@1-2h`, `1-2h` — an estimate to refine later. Range entries show red in the TUI and must be resolved to a concrete value before they can be logged; pressing `Enter` prompts for each unresolved range; entries left as a range (or cancelled with `Esc`) are excluded from that logging pass and reported afterwards.
+
+  All styles are always parsed. The `time_format` setting only controls which style logwork *writes* when you edit hours or resolve a range (`plain` tokens are written at the start of the description). The TUI always displays times plain (`2h`, `1-2h`) regardless of the style used in the file.
 - **Tags**: `@high`, `@critical`, `@done(...)`, etc. Built-in tags (`@done`, `@cancel`, priority tags, `@today`, `@waiting`, …) are filtered out for mapping purposes; in *tag mode*, the first non-system tag is the mapping key.
 
-Only open (`☐`) tasks with a time token are shown by default. Pass `--all` (or set `show_all_entries: true`) to also see tasks without times. Done (`✔`) and cancelled (`✘`) tasks are always skipped.
+Only open (`☐`) tasks with a time token are shown by default. Pass `--all` (or set `show_all_entries: true`) to also see tasks without times. In the default checkbox confirm mode, done (`✔`) and cancelled (`✘`) tasks are always skipped — see [Confirm Modes](#confirm-modes) for how `logged_tag` mode treats done tasks differently.
 
 The indent depth itself is flexible — any consistent indent ≥2 spaces works. Newly generated files use 4 spaces for day headers and 8 for categories under each day.
 
@@ -133,6 +138,22 @@ Maps `@tags` in the task text to Jira issues. Built-in tags (`@done`, `@high`, `
 ### Skip keys
 Set `skip_keys` in Settings to auto-skip any entry whose key path matches or starts with one of the listed prefixes — useful for non-billable categories you never want to log.
 
+## Confirm Modes
+
+`confirm_mode` controls how logwork detects loggable tasks and records a successful Jira log in the todo file:
+
+### `checkbox` (default)
+Open `☐` tasks are loggable. After logging, the task is checked (`✔`) and stamped with `@done(timestamp)`.
+
+### `logged_tag`
+Both `☐` and `✔` tasks are loggable — the checkbox stays *your* task-completion marker and is never touched by logwork. After logging, the task gets an `@logged(duration, ISSUE, timestamp)` tag, e.g. `@logged(2h, IIAT-1234, 26-07-10 09:15)`; tasks carrying `@logged(...)` are never shown again.
+
+> **Switching modes:** tasks previously logged in checkbox mode (`✔ … @done(…)`) reappear once as candidates after switching to `logged_tag`. Switch at a period boundary (new month/file) or skip them once.
+
+### Normalize on log
+
+With `normalize_time_format: true` (Settings → Logging → "Normalize on log"), the time token of each successfully logged task is rewritten to your configured `time_format` as part of the confirmation write. Off by default — tokens are then left exactly as you wrote them.
+
 ## Settings File
 
 `~/.logwork.settings` is a JSON file in your home directory. It stores everything except the API token (which goes to Windows Credential Manager).
@@ -145,6 +166,9 @@ Example:
   "show_all_entries": false,
   "days_back": 30,
   "auto_write_description": "ask",
+  "confirm_mode": "checkbox",
+  "time_format": "bracketed",
+  "normalize_time_format": false,
   "jira_url": "https://company.atlassian.net",
   "jira_email": "you@company.com",
   "key_mappings": {

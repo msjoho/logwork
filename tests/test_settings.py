@@ -90,3 +90,46 @@ def test_new_file_root_keys_missing_in_file_loads_as_empty(tmp_path):
     path.write_text('{"todo_file": "x.todo"}', encoding="utf-8")
     loaded = load_settings(path)
     assert loaded.new_file_root_keys == []
+
+
+def test_confirm_mode_and_time_format_defaults():
+    s = Settings()
+    assert s.confirm_mode == "checkbox"
+    assert s.time_format == "bracketed"
+
+
+def test_confirm_mode_and_time_format_round_trip(tmp_path):
+    s = Settings(confirm_mode="logged_tag", time_format="at")
+    path = tmp_path / "settings.json"
+    save_settings(s, path)
+    loaded = load_settings(path)
+    assert loaded.confirm_mode == "logged_tag"
+    assert loaded.time_format == "at"
+
+
+def test_confirm_mode_missing_in_file_loads_default(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text('{"todo_file": "x.todo"}', encoding="utf-8")
+    loaded = load_settings(path)
+    assert loaded.confirm_mode == "checkbox"
+    assert loaded.time_format == "bracketed"
+
+
+def test_normalize_time_format_defaults_false():
+    s = Settings()
+    assert s.normalize_time_format is False
+
+
+def test_normalize_time_format_round_trips(tmp_path):
+    s = Settings(normalize_time_format=True)
+    path = tmp_path / "settings.json"
+    save_settings(s, path)
+    loaded = load_settings(path)
+    assert loaded.normalize_time_format is True
+
+
+def test_normalize_time_format_missing_in_file_loads_false(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text('{"todo_file": "x.todo"}', encoding="utf-8")
+    loaded = load_settings(path)
+    assert loaded.normalize_time_format is False

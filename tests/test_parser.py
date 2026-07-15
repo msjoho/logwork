@@ -292,3 +292,290 @@ def test_update_description_in_file(tmp_path):
     content = f.read_text(encoding="utf-8")
     assert "deploy to production" in content
     assert "deploy to staging" not in content
+
+
+# ── extract_time_token: @-prefixed and range tokens ─────────────────────────
+from logwork.parser import extract_time_token
+
+
+def test_extract_bracketed_single_still_works():
+    t = extract_time_token("[2h] create deployment")
+    assert (t.hours, t.hours_str, t.description) == (2.0, "[2h]", "create deployment")
+    assert t.is_range is False
+
+
+def test_extract_at_token_start():
+    t = extract_time_token("@2h fix login")
+    assert (t.hours, t.hours_str, t.description) == (2.0, "@2h", "fix login")
+
+
+def test_extract_at_token_end():
+    t = extract_time_token("fix login @1h30m")
+    assert abs(t.hours - 1.5) < 1e-9
+    assert t.hours_str == "@1h30m"
+    assert t.description == "fix login"
+
+
+def test_extract_at_minutes_only():
+    t = extract_time_token("standup @15m")
+    assert abs(t.hours - 0.25) < 1e-9
+
+
+def test_extract_bracketed_range():
+    t = extract_time_token("[1-2h] fix vault")
+    assert t.hours is None
+    assert t.is_range is True
+    assert (t.hours_min, t.hours_max) == (1.0, 2.0)
+    assert t.hours_str == "[1-2h]"
+    assert t.description == "fix vault"
+
+
+def test_extract_at_range_decimals():
+    t = extract_time_token("fix vault @0.5-1h")
+    assert t.is_range is True
+    assert (t.hours_min, t.hours_max) == (0.5, 1.0)
+    assert t.hours_str == "@0.5-1h"
+
+
+def test_extract_bare_range_at_end():
+    t = extract_time_token("fix vault 1-2h")
+    assert t.is_range is True
+    assert t.hours_str == "1-2h"
+    assert t.description == "fix vault"
+
+
+def test_extract_bare_range_mid_text_ignored():
+    t = extract_time_token("waited 1-2h for the deploy earlier")
+    assert t.hours_str == ""
+    assert t.hours is None and t.is_range is False
+
+
+def test_extract_bracketed_beats_at():
+    t = extract_time_token("[2h] fix @30m")
+    assert t.hours_str == "[2h]"
+
+
+def test_parse_time_token_compat_for_range():
+    # old 3-tuple API reports a range as hours=None with the token string
+    assert parse_time_token("[1-2h] x") == (None, "[1-2h]", "x")
+
+
+# ── confirm_mode candidate selection & ranges in parse_todo_file ────────────
+
+MODES_CONTENT = """\
+July 2026:
+
+  08 Wed:
+    Ops:
+        ☐ open task [1h]
+        ✔ done task [2h]
+        ✔ already logged [1h] @logged(1h, IIAT-1, 26-07-08 17:00)
+        ✘ cancelled task [1h]
+        ☐ range task [1-2h]
+"""
+
+
+def _parse_modes(tmp_path, **kw):
+    f = tmp_path / "modes.todo"
+    f.write_text(MODES_CONTENT, encoding="utf-8")
+    return parse_todo_file(str(f), days_back=30,
+                           reference_date=date(2026, 7, 8), **kw)
+
+
+def test_checkbox_mode_only_open_tasks(tmp_path):
+    descs = [e.description for e in _parse_modes(tmp_path)]
+    assert "open task" in descs
+    assert "done task" not in descs
+    assert "cancelled task" not in descs
+
+
+def test_logged_tag_mode_includes_done_tasks(tmp_path):
+    descs = [e.description for e in _parse_modes(tmp_path, confirm_mode="logged_tag")]
+    assert "open task" in descs
+    assert "done task" in descs
+    assert "cancelled task" not in descs
+
+
+def test_logged_tag_mode_excludes_logged_tasks(tmp_path):
+    descs = [e.description for e in _parse_modes(tmp_path, confirm_mode="logged_tag")]
+    assert all("already logged" not in d for d in descs)
+
+
+def test_range_entry_parsed_with_needs_hours(tmp_path):
+    entries = [e for e in _parse_modes(tmp_path) if e.needs_hours]
+    assert len(entries) == 1
+    e = entries[0]
+    assert e.description == "range task"
+    assert e.hours is None
+    assert (e.hours_min, e.hours_max) == (1.0, 2.0)
+    assert e.hours_str == "[1-2h]"
+
+
+def test_range_entry_shown_without_show_all(tmp_path):
+    # needs_hours entries must appear even though hours is None and show_all=False
+    descs = [e.description for e in _parse_modes(tmp_path)]
+    assert "range task" in descs
+
+
+def test_at_time_token_is_not_a_mapping_tag(tmp_path):
+    content = """\
+July 2026:
+
+  08 Wed:
+    Ops:
+        ☐ fix login @2h @keyvault
+"""
+    f = tmp_path / "t.todo"
+    f.write_text(content, encoding="utf-8")
+    entries = parse_todo_file(str(f), days_back=30, mapping_mode="tag",
+                              tag_mappings={"keyvault": "IIAT-456"},
+                              reference_date=date(2026, 7, 8))
+    assert entries[0].tag == "keyvault"
+    assert entries[0].hours == 2.0
+
+
+def test_logged_tag_stripped_from_comment(tmp_path):
+    content = """\
+July 2026:
+
+  08 Wed:
+    Ops:
+        ☐ fix login [2h] @logged(1h, IIAT-9, 26-07-01 09:00)
+"""
+    f = tmp_path / "t.todo"
+    f.write_text(content, encoding="utf-8")
+    entries = parse_todo_file(str(f), days_back=30, reference_date=date(2026, 7, 8))
+    assert "logged" not in entries[0].comment
+    assert "IIAT-9" not in entries[0].comment
+
+
+# ── time-token write helpers ─────────────────────────────────────────────────
+from logwork.parser import strip_time_wrapper, wrap_time_token, write_time_token
+
+
+def test_strip_time_wrapper():
+    assert strip_time_wrapper("[2h]") == "2h"
+    assert strip_time_wrapper("@1h30m") == "1h30m"
+    assert strip_time_wrapper("@1-2h") == "1-2h"
+    assert strip_time_wrapper("2.5h") == "2.5h"
+
+
+def test_wrap_time_token():
+    assert wrap_time_token("2.5h", "bracketed") == "[2.5h]"
+    assert wrap_time_token("2.5h", "at") == "@2.5h"
+    assert wrap_time_token("2.5h", "plain") == "2.5h"
+
+
+def test_write_time_token_in_place(tmp_path):
+    f = tmp_path / "w.todo"
+    f.write_text("    ☐ fix vault [2h] @high\n", encoding="utf-8")
+    write_time_token(str(f), 1, "[2h]", "@2.5h", "at")
+    assert f.read_text(encoding="utf-8") == "    ☐ fix vault @2.5h @high\n"
+
+
+def test_write_time_token_plain_moves_to_start(tmp_path):
+    f = tmp_path / "w.todo"
+    f.write_text("    ☐ fix vault [2h] @high\n", encoding="utf-8")
+    write_time_token(str(f), 1, "[2h]", "2.5h", "plain")
+    assert f.read_text(encoding="utf-8") == "    ☐ 2.5h fix vault @high\n"
+
+
+def test_write_time_token_plain_preserves_done_checkbox(tmp_path):
+    f = tmp_path / "w.todo"
+    f.write_text("  ✔ fix vault [1-2h]\n", encoding="utf-8")
+    write_time_token(str(f), 1, "[1-2h]", "1.5h", "plain")
+    assert f.read_text(encoding="utf-8") == "  ✔ 1.5h fix vault\n"
+
+
+def test_write_time_token_out_of_range_line_is_noop(tmp_path):
+    f = tmp_path / "t.todo"
+    f.write_text("    ☐ fix vault [2h]\n", encoding="utf-8")
+    write_time_token(str(f), 5, "[2h]", "@2h", "at")  # must not raise
+    assert f.read_text(encoding="utf-8") == "    ☐ fix vault [2h]\n"
+
+
+# ── mark_task_logged ─────────────────────────────────────────────────────────
+from logwork.parser import mark_task_logged
+
+
+def test_mark_task_logged_appends_tag_keeps_open_checkbox(tmp_path):
+    f = tmp_path / "m.todo"
+    f.write_text("    ☐ fix vault [2h]\n", encoding="utf-8")
+    result = mark_task_logged(str(f), 1, "IIAT-9", "2h")
+    assert result["success"] is True
+    line = f.read_text(encoding="utf-8")
+    assert line.startswith("    ☐ fix vault [2h] @logged(2h, IIAT-9, ")
+    assert "@done(" not in line
+
+
+def test_mark_task_logged_keeps_done_checkbox(tmp_path):
+    f = tmp_path / "m.todo"
+    f.write_text("    ✔ fix vault [2h]\n", encoding="utf-8")
+    result = mark_task_logged(str(f), 1, "IIAT-9", "2h")
+    assert result["success"] is True
+    assert f.read_text(encoding="utf-8").lstrip().startswith("✔")
+
+
+def test_mark_task_logged_rejects_double_append(tmp_path):
+    f = tmp_path / "m.todo"
+    f.write_text("    ☐ fix vault [2h] @logged(2h, IIAT-9, 26-07-01 09:00)\n", encoding="utf-8")
+    result = mark_task_logged(str(f), 1, "IIAT-9", "2h")
+    assert result["success"] is False
+
+
+def test_mark_task_logged_out_of_range(tmp_path):
+    f = tmp_path / "m.todo"
+    f.write_text("    ☐ fix vault [2h]\n", encoding="utf-8")
+    result = mark_task_logged(str(f), 99, "IIAT-9", "2h")
+    assert result["success"] is False
+
+
+def test_mark_task_logged_non_task_line(tmp_path):
+    f = tmp_path / "m.todo"
+    f.write_text("July 2026:\n", encoding="utf-8")
+    result = mark_task_logged(str(f), 1, "IIAT-9", "2h")
+    assert result["success"] is False
+
+
+# ── final-review regression tests ────────────────────────────────────────────
+
+
+def test_extract_at_token_not_confused_by_prefix_tag():
+    # @2half must not be mangled when the real token is @2h later in the text
+    t = extract_time_token("sync @2half team @2h")
+    assert t.hours == 2.0
+    assert t.hours_str == "@2h"
+    assert t.description == "sync @2half team"
+
+
+def test_write_time_token_not_confused_by_prefix_tag(tmp_path):
+    f = tmp_path / "w.todo"
+    f.write_text("    ☐ sync @2half team @2h\n", encoding="utf-8")
+    write_time_token(str(f), 1, "@2h", "[2.5h]", "bracketed")
+    assert f.read_text(encoding="utf-8") == "    ☐ sync @2half team [2.5h]\n"
+
+
+def test_mark_task_logged_roundtrip_excluded_from_next_parse(tmp_path):
+    content = "July 2026:\n\n  08 Wed:\n    Ops:\n        ☐ fix vault [2h]\n"
+    f = tmp_path / "r.todo"
+    f.write_text(content, encoding="utf-8")
+    entries = parse_todo_file(str(f), days_back=30, confirm_mode="logged_tag",
+                              reference_date=date(2026, 7, 8))
+    assert len(entries) == 1
+    result = mark_task_logged(str(f), entries[0].line_number, "IIAT-9", "2h")
+    assert result["success"] is True
+    again = parse_todo_file(str(f), days_back=30, confirm_mode="logged_tag",
+                            reference_date=date(2026, 7, 8))
+    assert again == []
+
+
+def test_logged_tag_mode_tag_mapping_on_done_task(tmp_path):
+    content = "July 2026:\n\n  08 Wed:\n    Ops:\n        ✔ fix login [2h] @keyvault\n"
+    f = tmp_path / "t.todo"
+    f.write_text(content, encoding="utf-8")
+    entries = parse_todo_file(str(f), days_back=30, confirm_mode="logged_tag",
+                              mapping_mode="tag", tag_mappings={"keyvault": "IIAT-456"},
+                              reference_date=date(2026, 7, 8))
+    assert len(entries) == 1
+    assert entries[0].tag == "keyvault"
+    assert entries[0].mapped_issue == "IIAT-456"
